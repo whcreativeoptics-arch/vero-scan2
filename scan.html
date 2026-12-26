@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0B2A5B">
+<title>VERO Scan</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;overflow:hidden}
+  #v{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+  #top{position:fixed;top:0;inset-inline:0;display:flex;gap:8px;align-items:center;padding:calc(10px + env(safe-area-inset-top)) 12px 10px;background:linear-gradient(#000c,#0000);z-index:5}
+  #top .t{flex:1;font-weight:700;font-size:15px}
+  .b{border:0;border-radius:12px;padding:10px 14px;font-size:15px;font-weight:700;background:#ffffff26;color:#fff;backdrop-filter:blur(6px)}
+  .b.go{background:#12B8BE;color:#04222a}
+  #frame{position:fixed;left:50%;top:38%;width:82vw;max-width:520px;height:30vw;max-height:210px;min-height:120px;transform:translate(-50%,-50%);border:3px solid #D9A21B;border-radius:14px;box-shadow:0 0 0 100vmax #0006;z-index:2;pointer-events:none}
+  #frame:after{content:"";position:absolute;left:6%;right:6%;top:50%;height:2px;background:#ff3b30;box-shadow:0 0 8px #ff3b30;animation:ln 1.6s ease-in-out infinite alternate}
+  @keyframes ln{from{top:18%}to{top:82%}}
+  #msg{position:fixed;top:calc(38% + 18vw);inset-inline:0;text-align:center;font-size:14px;z-index:3;padding:0 16px;text-shadow:0 1px 3px #000}
+  #flash{position:fixed;inset:0;background:#2ecc71;opacity:0;pointer-events:none;z-index:4;transition:opacity .35s}
+  #list{position:fixed;bottom:0;inset-inline:0;max-height:34vh;overflow:auto;background:linear-gradient(#0000,#000d 25%);padding:26px 12px calc(12px + env(safe-area-inset-bottom));z-index:5}
+  .it{display:flex;justify-content:space-between;gap:10px;padding:9px 12px;margin-top:6px;background:#ffffff1f;border-radius:10px;font-size:15px;direction:ltr}
+  .it b{color:#12e0a0}
+  #warn{display:none;position:fixed;top:70px;inset-inline:12px;background:#b3261e;border-radius:10px;padding:10px 12px;font-size:14px;z-index:6}
+</style>
+</head>
+<body>
+<video id="v" playsinline muted autoplay></video>
+<div id="frame"></div>
+<div id="top"><span class="t">مسح الباركود (متتالي)</span><button class="b" id="torch" hidden>💡</button><button class="b" id="flip">🔄</button><button class="b go" id="done">تم ✓</button></div>
+<div id="warn"></div>
+<div id="msg">جارٍ تشغيل الكاميرا...</div>
+<div id="flash"></div>
+<div id="list"></div>
+<script>
+(function () {
+  "use strict";
+  var ZX_URL = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js";
+  var v = document.getElementById("v"), msg = document.getElementById("msg"), list = document.getElementById("list");
+  var stream = null, facing = "environment", running = false, last = {}, log = [], bd = null, zxReady = false, busy = false, torchOn = false;
+  var cv = document.createElement("canvas"), cx = cv.getContext("2d", { willReadFrequently: true });
+
+  function say(t) { msg.textContent = t || ""; }
+  function warn(t) { var w = document.getElementById("warn"); w.textContent = t || ""; w.style.display = t ? "block" : "none"; }
+  function beep() {
+    try { var A = window.AudioContext || window.webkitAudioContext, a = new A(), o = a.createOscillator(), g = a.createGain(); o.frequency.value = 1100; g.gain.value = .15; o.connect(g); g.connect(a.destination); o.start(); setTimeout(function () { o.stop(); a.close(); }, 120); } catch (e) { }
+    try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) { }
+    var f = document.getElementById("flash"); f.style.opacity = ".35"; setTimeout(function () { f.style.opacity = "0"; }, 140);
+  }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function render() {
+    list.innerHTML = log.slice(0, 20).map(function (x) { return '<div class="it"><span>' + esc(x.code) + '</span><b>×' + x.n + '</b></div>'; }).join("");
+  }
+  function send(code) {
+    var ok = false;
+    try { if (window.opener && !window.opener.closed) { window.opener.postMessage({ type: "vero-scan", code: code, ts: Date.now() }, "*"); ok = true; } } catch (e) { }
+    warn(ok ? "" : "مفيش اتصال بالبرنامج. افتح الكاميرا من زرار 📷 جوه الفاتورة (مش من رابط مباشر).");
+    return ok;
+  }
+  function onCode(raw) {
+    var code = String(raw || "").trim();
+    if (code.length < 3) return;
+    var now = Date.now();
+    if (last[code] && now - last[code] < 2500) return;       // نفس الكود ثابت قدام الكاميرا: ما يتكررش
+    last[code] = now;
+    beep(); send(code);
+    var e = log.filter(function (x) { return x.code === code; })[0];
+    if (e) { e.n++; log.splice(log.indexOf(e), 1); log.unshift(e); } else log.unshift({ code: code, n: 1 });
+    render(); say("تم: " + code);
+  }
+
+  function loadZx() {
+    if (window.ZXing) { zxReady = true; return; }
+    var s = document.createElement("script"); s.src = ZX_URL; s.onload = function () { zxReady = !!window.ZXing; }; document.head.appendChild(s);
+  }
+  function zxDecode() {
+    try {
+      var Z = window.ZXing, vw = v.videoWidth, vh = v.videoHeight; if (!vw) return null;
+      var sw = vw * 0.9, sh = vh * 0.5, sx = (vw - sw) / 2, sy = (vh - sh) / 2, k = Math.min(1, 900 / sw);
+      cv.width = Math.round(sw * k); cv.height = Math.round(sh * k);
+      cx.drawImage(v, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
+      var hints = new Map();
+      hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E, Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.CODE_39, Z.BarcodeFormat.ITF, Z.BarcodeFormat.QR_CODE]);
+      hints.set(Z.DecodeHintType.TRY_HARDER, true);
+      var r = new Z.MultiFormatReader(); r.setHints(hints);
+      return r.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(cv)))).getText();
+    } catch (e) { return null; }
+  }
+  function tick() {
+    if (!running) return;
+    if (busy || v.readyState < 2) { setTimeout(tick, 120); return; }
+    busy = true;
+    var done = function (t) { busy = false; if (t) onCode(t); setTimeout(tick, 110); };
+    if (bd) { bd.detect(v).then(function (r) { if (r && r.length) done(r[0].rawValue); else done(zxReady ? zxDecode() : null); }).catch(function () { done(zxReady ? zxDecode() : null); }); }
+    else done(zxReady ? zxDecode() : null);
+  }
+
+  function start() {
+    stop(); say("جارٍ تشغيل الكاميرا...");
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { say("المتصفح ده مش بيدعم الكاميرا. افتح الرابط من Chrome."); return; }
+    navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } } }).then(function (s) {
+      stream = s; v.srcObject = s; v.play().catch(function () { });
+      var tr = s.getVideoTracks()[0], cap = {}; try { cap = tr.getCapabilities ? tr.getCapabilities() : {}; } catch (e) { }
+      try { if (cap.focusMode && cap.focusMode.indexOf("continuous") >= 0) tr.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch (e) { }
+      document.getElementById("torch").hidden = !cap.torch; torchOn = false;
+      running = true; say("وجّه الكاميرا للباركود — بيتقرا لوحده"); tick();
+    }).catch(function (e) {
+      var n = (e && e.name) || "";
+      say(n === "NotAllowedError" ? "الكاميرا مرفوضة. اسمح بالكاميرا للموقع من إعدادات المتصفح وجرب تاني." : "تعذر تشغيل الكاميرا (" + n + ")");
+    });
+  }
+  function stop() { running = false; if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } }
+
+  document.getElementById("flip").onclick = function () { facing = facing === "environment" ? "user" : "environment"; start(); };
+  document.getElementById("torch").onclick = function () {
+    try { torchOn = !torchOn; stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: torchOn }] }); } catch (e) { }
+  };
+  document.getElementById("done").onclick = function () { stop(); try { window.close(); } catch (e) { } setTimeout(function () { say("اقفل التبويب ده وارجع للبرنامج."); }, 300); };
+  document.addEventListener("visibilitychange", function () { if (document.hidden) stop(); else start(); });
+  window.addEventListener("pagehide", stop);
+
+  try { if (window.BarcodeDetector) { BarcodeDetector.getSupportedFormats().then(function (f) { var want = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "qr_code"].filter(function (x) { return f.indexOf(x) >= 0; }); if (want.length) bd = new BarcodeDetector({ formats: want }); }).catch(function () { }); } } catch (e) { }
+  loadZx();
+  if (!window.opener) warn("الصفحة اتفتحت مباشرة: الأكواد هتظهر هنا بس. افتحها من زرار 📷 في الفاتورة علشان تتضاف تلقائيًا.");
+  start();
+})();
+</script>
+</body>
+</html>
